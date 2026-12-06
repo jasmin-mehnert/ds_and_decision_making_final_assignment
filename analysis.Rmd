@@ -1,0 +1,198 @@
+---
+title: "Final Assignment, Question 4: Passing distance analysis"
+author: "Chloe Fung and Jasmin Mehnert"
+output: html_document
+---
+
+This notebook contains the code behind all numbers, tables and figures of
+Question 4. Figures are saved in `output/figures/` and LaTeX tables in
+`output/tables/`.
+
+```{r setup, message = FALSE}
+library(readr)
+library(dplyr)
+library(ggplot2)
+```
+
+# Data
+
+Each row is one overtaking manoeuvre.
+
+```{r data}
+passing <- read_csv("data/passing.csv", show_col_types = FALSE) |>
+  mutate(kerb_position = factor(kerb),
+         weekday = weekdays(timestamp))
+
+summary(passing)
+table(passing$kerb)
+table(passing$helmet)
+```
+
+Many passes share the same timestamp, and within a timestamp riding position
+and helmet use are almost always the same. Such passes may not be fully
+independent. We still treat them as independent, so the confidence intervals
+may be somewhat too narrow.
+
+```{r timestamps}
+passing |>
+  group_by(timestamp) |>
+  summarise(passes = n(),
+            kerb_values = n_distinct(kerb),
+            helmet_values = n_distinct(helmet)) |>
+  summary()
+```
+
+# Balance of the conditions
+
+The assignment is only partially randomised, so we check how balanced the
+conditions are.
+
+```{r balance}
+# share of passes at each kerb value, by helmet (rows add up to 1)
+table(passing$helmet, passing$kerb) |> prop.table(1) |> round(2)
+
+# share of passes with a helmet by weekday
+passing |>
+  group_by(weekday) |>
+  summarise(helmet_share = mean(helmet), passes = n())
+```
+
+# 4a. Passing distance by riding position
+
+```{r q4a}
+kerb_table <- passing |>
+  group_by(kerb) |>
+  summarise(mean_distance = mean(distance),
+            ci_low  = t.test(distance)$conf.int[1],
+            ci_high = t.test(distance)$conf.int[2],
+            passes  = n())
+kerb_table
+
+# linear slope of distance on kerb
+kerb_model <- lm(distance ~ kerb, data = passing)
+summary(kerb_model)
+confint(kerb_model)
+
+# where vehicles pass, measured from the kerb
+passing |>
+  group_by(kerb) |>
+  summarise(distance_from_kerb = mean(kerb + distance))
+```
+
+```{r q4a-table}
+table_rows <- sprintf("%.2f & %.2f & [%.2f, %.2f] & %d \\\\",
+                      kerb_table$kerb, kerb_table$mean_distance,
+                      kerb_table$ci_low, kerb_table$ci_high, kerb_table$passes)
+
+writeLines(c("\\begin{tabular}{@{}cccc@{}}",
+             "\\toprule",
+             "Kerb (m) & Mean distance (m) & 95\\% CI & Passes \\\\",
+             "\\midrule",
+             table_rows,
+             "\\bottomrule",
+             "\\end{tabular}"),
+           "output/tables/tab_kerb.tex")
+```
+
+```{r q4a-figure, message = FALSE}
+passing |>
+  group_by(kerb) |>
+  summarise(mean_distance = mean(distance)) |>
+  ggplot(aes(kerb, mean_distance)) +
+  geom_point() +
+  geom_smooth(method = "lm") +
+  ggtitle("Kerb vs distance (meters)")
+
+ggsave("output/figures/fig_kerb.pdf", width = 7, height = 4.5)
+```
+
+# 4b. Passing distance with and without a helmet
+
+```{r q4b}
+passing |>
+  group_by(helmet) |>
+  summarise(mean_distance = mean(distance))
+
+# raw difference
+raw_model <- lm(distance ~ helmet, data = passing)
+coef(raw_model)["helmet"]
+confint(raw_model)["helmet", ]
+
+# at the same riding position
+same_kerb_model <- lm(distance ~ helmet + kerb_position, data = passing)
+coef(same_kerb_model)["helmet"]
+confint(same_kerb_model)["helmet", ]
+
+# with vehicle type, street type and city as controls
+controls_model <- lm(distance ~ helmet + kerb_position + vehicle + street + city,
+                     data = passing)
+coef(controls_model)["helmet"]
+confint(controls_model)["helmet", ]
+```
+
+# 4c. Does the riding position change the helmet effect?
+
+```{r q4c}
+# helmet effect at each riding position (helmet minus no helmet)
+interaction_table <- passing |>
+  group_by(kerb) |>
+  summarise(no_helmet   = mean(distance[helmet == 0]),
+            with_helmet = mean(distance[helmet == 1]),
+            difference  = with_helmet - no_helmet,
+            ci_low  = t.test(distance[helmet == 1], distance[helmet == 0])$conf.int[1],
+            ci_high = t.test(distance[helmet == 1], distance[helmet == 0])$conf.int[2])
+interaction_table
+
+# linear interaction
+linear_interaction_model <- lm(distance ~ helmet * kerb, data = passing)
+summary(linear_interaction_model)
+confint(linear_interaction_model)
+
+# joint test of all interaction terms
+anova(lm(distance ~ helmet + kerb_position, data = passing),
+      lm(distance ~ helmet * kerb_position, data = passing))
+```
+
+```{r q4c-table}
+table_rows <- sprintf("%.2f & %.2f & %.2f & $%.1f$ & $[%.1f, %.1f]$ \\\\",
+                      interaction_table$kerb, interaction_table$no_helmet,
+                      interaction_table$with_helmet,
+                      100 * interaction_table$difference,
+                      100 * interaction_table$ci_low, 100 * interaction_table$ci_high)
+
+writeLines(c("\\begin{tabular}{@{}ccccc@{}}",
+             "\\toprule",
+             "Kerb (m) & No helmet (m) & Helmet (m) & Difference (cm) & 95\\% CI (cm) \\\\",
+             "\\midrule",
+             table_rows,
+             "\\bottomrule",
+             "\\end{tabular}"),
+           "output/tables/tab_interaction.tex")
+```
+
+```{r q4c-figure}
+passing |>
+  group_by(kerb, helmet) |>
+  summarise(mean_distance = mean(distance), .groups = "drop") |>
+  ggplot(aes(kerb, mean_distance, colour = factor(helmet))) +
+  geom_point(size = 5, alpha = 0.7) +
+  labs(colour = "Helmet or not") +
+  ggtitle("Passing distance by kerb and helmet-wearing")
+
+ggsave("output/figures/fig_interaction.pdf", width = 7, height = 4.5)
+```
+
+# 4e. Very close passes
+
+Passes closer than 1 m.
+
+```{r q4e}
+passing |>
+  group_by(helmet) |>
+  summarise(share_close = mean(distance < 1), close_passes = sum(distance < 1))
+
+# difference in the share of close passes at the same riding position
+close_model <- lm(distance < 1 ~ helmet + kerb_position, data = passing)
+coef(close_model)["helmet"]
+confint(close_model)["helmet", ]
+```
